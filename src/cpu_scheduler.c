@@ -16,6 +16,21 @@ static void sleep_ms(int ms) {
 #endif
 }
 
+static void sleep_ms_interruptible(CpuScheduler* s, int total_ms) {
+    int elapsed = 0;
+    const int step = 50;
+    while (elapsed < total_ms) {
+        pthread_mutex_lock(&s->ctrl_mutex);
+        bool stop = s->stop_requested;
+        pthread_mutex_unlock(&s->ctrl_mutex);
+        if (stop) break;
+
+        int chunk = (total_ms - elapsed < step) ? (total_ms - elapsed) : step;
+        sleep_ms(chunk);
+        elapsed += chunk;
+    }
+}
+
 static void* scheduler_thread_func(void* arg) {
     CpuScheduler* s = (CpuScheduler*)arg;
     Process* running = NULL;
@@ -34,7 +49,19 @@ static void* scheduler_thread_func(void* arg) {
             pthread_mutex_unlock(&s->ctrl_mutex);
             break;
         }
+        int tick = s->clock_ticks;
         pthread_mutex_unlock(&s->ctrl_mutex);
+
+        /* Admitir procesos cuya hora de llegada (arrival_time) ha alcanzado el tick actual */
+        if (s->pending_queue) {
+            Process* arrived;
+            while ((arrived = queue_extract_arrived(s->pending_queue, tick)) != NULL) {
+                if (s->all_processes) queue_lock(s->all_processes);
+                arrived->state = PROCESS_STATE_READY;
+                if (s->all_processes) queue_unlock(s->all_processes);
+                queue_enqueue(s->ready_queue, arrived);
+            }
+        }
 
         pthread_mutex_lock(&s->speed_mutex);
         int ms = s->ms_per_tick;
@@ -45,59 +72,91 @@ static void* scheduler_thread_func(void* arg) {
         int quantum = s->quantum;
         pthread_mutex_unlock(&s->policy_mutex);
 
-        int tick = s->clock_ticks;
-
         Process* next;
         if (policy == POLICY_RR) {
             next = rr_select(s->ready_queue, running, &ticks_on_cpu, quantum);
         } else {
             next = srtf_select(s->ready_queue, running);
-            if (next != running) ticks_on_cpu = 0;
+            if (next != running) {
+                ticks_on_cpu = 0;
+            }
         }
         running = next;
+
+        if (running != NULL) {
+            if (s->all_processes) queue_lock(s->all_processes);
+            running->state = PROCESS_STATE_RUNNING;
+            if (running->first_run_time < 0) {
+                running->first_run_time = tick;
+                running->response_time  = tick - running->arrival_time;
+            }
+            if (s->all_processes) queue_unlock(s->all_processes);
+        }
 
         pthread_mutex_lock(&s->current_mutex);
         s->current_process = running;
         pthread_mutex_unlock(&s->current_mutex);
 
-        // Registrar tick en el diagrama de Gantt
         gantt_record_tick(&s->gantt_tracker, tick, running);
 
-        if (running != NULL) {
-            if (running->first_run_time < 0) {
-                running->first_run_time = tick;
-                running->response_time  = tick - running->arrival_time;
-                running->state          = PROCESS_STATE_RUNNING;
-            }
+        /* Actualizar tiempo de espera de procesos en READY y ejecutar 1 tick del proceso en CPU */
+        Process* completed_proc = NULL;
+        int completed_tick = 0;
 
+        if (s->all_processes) {
+            queue_lock(s->all_processes);
+            QueueNode* node = s->all_processes->head;
+            while (node) {
+                Process* p = node->proc;
+                if (p && p != running && p->state == PROCESS_STATE_READY) {
+                    p->waiting_time++;
+                }
+                node = node->next;
+            }
+        }
+
+        if (running != NULL) {
             running->remaining_time--;
             ticks_on_cpu++;
 
             if (running->remaining_time <= 0) {
+                running->remaining_time  = 0;
                 running->state           = PROCESS_STATE_TERMINATED;
                 running->completion_time = tick + 1;
                 running->turnaround_time = running->completion_time - running->arrival_time;
                 running->waiting_time    = running->turnaround_time - running->burst_time;
                 if (running->waiting_time < 0) running->waiting_time = 0;
 
-                if (s->on_process_complete) {
-                    s->on_process_complete(running, running->completion_time);
-                }
+                completed_proc = running;
+                completed_tick = running->completion_time;
                 running = NULL;
                 ticks_on_cpu = 0;
             }
+        }
+
+        if (s->all_processes) {
+            queue_unlock(s->all_processes);
+        }
+
+        if (completed_proc && s->on_process_complete) {
+            s->on_process_complete(completed_proc, completed_tick);
         }
 
         pthread_mutex_lock(&s->current_mutex);
         s->current_process = running;
         pthread_mutex_unlock(&s->current_mutex);
 
+        pthread_mutex_lock(&s->ctrl_mutex);
         s->clock_ticks = tick + 1;
-        sleep_ms(ms);
+        pthread_mutex_unlock(&s->ctrl_mutex);
+
+        sleep_ms_interruptible(s, ms);
     }
 
     if (running != NULL) {
+        if (s->all_processes) queue_lock(s->all_processes);
         running->state = PROCESS_STATE_READY;
+        if (s->all_processes) queue_unlock(s->all_processes);
         queue_enqueue(s->ready_queue, running);
     }
 
@@ -114,6 +173,7 @@ static void* scheduler_thread_func(void* arg) {
 
 void scheduler_init(CpuScheduler* scheduler,
                     ProcessQueue* ready_queue,
+                    ProcessQueue* pending_queue,
                     ProcessQueue* all_processes,
                     void (*on_complete)(Process*, int)) {
     if (!scheduler) return;
@@ -125,6 +185,7 @@ void scheduler_init(CpuScheduler* scheduler,
     scheduler->stop_requested  = false;
     scheduler->thread_started  = false;
     scheduler->ready_queue     = ready_queue;
+    scheduler->pending_queue   = pending_queue;
     scheduler->all_processes   = all_processes;
     scheduler->current_process = NULL;
     scheduler->policy          = POLICY_RR;
@@ -158,9 +219,16 @@ int scheduler_start(CpuScheduler* scheduler) {
     pthread_mutex_lock(&scheduler->ctrl_mutex);
 
     if (scheduler->thread_started) {
-        scheduler->paused = false;
-        pthread_cond_signal(&scheduler->ctrl_cond);
-        pthread_mutex_unlock(&scheduler->ctrl_mutex);
+        if (scheduler->paused) {
+            scheduler->paused = false;
+            int tick = scheduler->clock_ticks;
+            pthread_cond_signal(&scheduler->ctrl_cond);
+            pthread_mutex_unlock(&scheduler->ctrl_mutex);
+            printf("[Scheduler] Motor reanudado en tick %d.\n", tick);
+        } else {
+            pthread_mutex_unlock(&scheduler->ctrl_mutex);
+            printf("[Scheduler] El motor ya se encuentra en ejecucion.\n");
+        }
         return 0;
     }
 
@@ -181,10 +249,17 @@ int scheduler_start(CpuScheduler* scheduler) {
     scheduler->thread_started = true;
     pthread_mutex_unlock(&scheduler->ctrl_mutex);
 
+    pthread_mutex_lock(&scheduler->policy_mutex);
+    SchedulerPolicy policy = scheduler->policy;
+    int quantum = scheduler->quantum;
+    pthread_mutex_unlock(&scheduler->policy_mutex);
+
+    pthread_mutex_lock(&scheduler->speed_mutex);
+    int ms = scheduler->ms_per_tick;
+    pthread_mutex_unlock(&scheduler->speed_mutex);
+
     printf("[Scheduler] Motor iniciado. Politica: %s | Quantum: %d | Velocidad: %d ms/tick.\n",
-           policy_to_string(scheduler->policy),
-           scheduler->quantum,
-           scheduler->ms_per_tick);
+           policy_to_string(policy), quantum, ms);
     return 0;
 }
 
@@ -192,11 +267,21 @@ void scheduler_pause(CpuScheduler* scheduler) {
     if (!scheduler) return;
 
     pthread_mutex_lock(&scheduler->ctrl_mutex);
-    if (scheduler->running && !scheduler->paused) {
-        scheduler->paused = true;
-        printf("[Scheduler] Motor pausado en tick %d.\n", scheduler->clock_ticks);
+    if (!scheduler->running) {
+        pthread_mutex_unlock(&scheduler->ctrl_mutex);
+        printf("[Scheduler] El motor no esta en ejecucion.\n");
+        return;
     }
+    if (scheduler->paused) {
+        int tick = scheduler->clock_ticks;
+        pthread_mutex_unlock(&scheduler->ctrl_mutex);
+        printf("[Scheduler] El motor ya esta pausado (tick %d).\n", tick);
+        return;
+    }
+    scheduler->paused = true;
+    int tick = scheduler->clock_ticks;
     pthread_mutex_unlock(&scheduler->ctrl_mutex);
+    printf("[Scheduler] Motor pausado en tick %d.\n", tick);
 }
 
 void scheduler_resume(CpuScheduler* scheduler) {
@@ -205,16 +290,23 @@ void scheduler_resume(CpuScheduler* scheduler) {
     pthread_mutex_lock(&scheduler->ctrl_mutex);
     if (scheduler->paused) {
         scheduler->paused = false;
+        int tick = scheduler->clock_ticks;
         pthread_cond_signal(&scheduler->ctrl_cond);
-        printf("[Scheduler] Motor reanudado en tick %d.\n", scheduler->clock_ticks);
+        pthread_mutex_unlock(&scheduler->ctrl_mutex);
+        printf("[Scheduler] Motor reanudado en tick %d.\n", tick);
+        return;
     }
     pthread_mutex_unlock(&scheduler->ctrl_mutex);
 }
 
 void scheduler_stop(CpuScheduler* scheduler) {
-    if (!scheduler || !scheduler->thread_started) return;
+    if (!scheduler) return;
 
     pthread_mutex_lock(&scheduler->ctrl_mutex);
+    if (!scheduler->thread_started) {
+        pthread_mutex_unlock(&scheduler->ctrl_mutex);
+        return;
+    }
     scheduler->stop_requested = true;
     scheduler->paused         = false;
     pthread_cond_signal(&scheduler->ctrl_cond);
@@ -224,12 +316,21 @@ void scheduler_stop(CpuScheduler* scheduler) {
 }
 
 void scheduler_join(CpuScheduler* scheduler) {
-    if (!scheduler || !scheduler->thread_started) return;
+    if (!scheduler) return;
+
+    pthread_mutex_lock(&scheduler->ctrl_mutex);
+    bool started = scheduler->thread_started;
+    pthread_mutex_unlock(&scheduler->ctrl_mutex);
+    if (!started) return;
 
     pthread_join(scheduler->thread, NULL);
+
+    pthread_mutex_lock(&scheduler->ctrl_mutex);
     scheduler->thread_started = false;
-    printf("[Scheduler] Hilo del motor finalizado. Ticks totales: %d.\n",
-           scheduler->clock_ticks);
+    int ticks = scheduler->clock_ticks;
+    pthread_mutex_unlock(&scheduler->ctrl_mutex);
+
+    printf("[Scheduler] Hilo del motor finalizado. Ticks totales: %d.\n", ticks);
 }
 
 void scheduler_set_speed(CpuScheduler* scheduler, int ms) {
@@ -247,15 +348,19 @@ void scheduler_set_speed(CpuScheduler* scheduler, int ms) {
 
 void scheduler_set_policy(CpuScheduler* scheduler, SchedulerPolicy policy, int quantum) {
     if (!scheduler) return;
-    if (quantum < 1) quantum = 1;
+    if (quantum < 1) quantum = DEFAULT_QUANTUM;
 
     pthread_mutex_lock(&scheduler->policy_mutex);
     scheduler->policy  = policy;
     scheduler->quantum = quantum;
     pthread_mutex_unlock(&scheduler->policy_mutex);
 
-    printf("[Scheduler] Politica: %s | Quantum: %d tick(s).\n",
-           policy_to_string(policy), quantum);
+    if (policy == POLICY_RR) {
+        printf("[Scheduler] Politica: %s | Quantum: %d tick(s).\n",
+               policy_to_string(policy), quantum);
+    } else {
+        printf("[Scheduler] Politica: %s.\n", policy_to_string(policy));
+    }
 }
 
 SchedulerPolicy scheduler_get_policy(CpuScheduler* scheduler) {
@@ -267,9 +372,13 @@ SchedulerPolicy scheduler_get_policy(CpuScheduler* scheduler) {
     return p;
 }
 
-int scheduler_get_tick(const CpuScheduler* scheduler) {
+int scheduler_get_tick(CpuScheduler* scheduler) {
     if (!scheduler) return -1;
-    return scheduler->clock_ticks;
+
+    pthread_mutex_lock(&scheduler->ctrl_mutex);
+    int t = scheduler->clock_ticks;
+    pthread_mutex_unlock(&scheduler->ctrl_mutex);
+    return t;
 }
 
 Process* scheduler_get_current(CpuScheduler* scheduler) {

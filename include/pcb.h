@@ -21,18 +21,16 @@ typedef struct Process {
     char name[MAX_NAME_LEN];
     ProcessState state;
     int priority;           // Rango 1 - 5 (defecto 3)
-    
+
     // Tiempos (medidos en clock ticks)
     int arrival_time;       // Tiempo de llegada al sistema
-    int burst_time;         // Ráfaga inicial requerida
-    int remaining_time;     // Ráfaga restante por ejecutar
+    int burst_time;         // Rafaga inicial requerida
+    int remaining_time;     // Rafaga restante por ejecutar
     int waiting_time;       // Tiempo acumulado en espera (WT)
     int turnaround_time;    // Tiempo total de retorno (TAT)
-    int response_time;      // Tiempo hasta primera asignación de CPU (RT)
-    int first_run_time;     // Tick de primera ejecución (-1 si no ha ejecutado)
-    int completion_time;    // Tick en que finalizó (-1 si aún no termina)
-    
-    struct Process* next;   // Enlace para colas y listas enlazadas
+    int response_time;      // Tiempo hasta primera asignacion de CPU (RT)
+    int first_run_time;     // Tick de primera ejecucion (-1 si no ha ejecutado)
+    int completion_time;    // Tick en que finalizo (-1 si aun no termina)
 } Process;
 
 // Funciones de ciclo de vida del PCB

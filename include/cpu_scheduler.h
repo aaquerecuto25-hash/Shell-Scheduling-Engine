@@ -7,10 +7,10 @@
 #include "scheduler_algorithms.h"
 #include "metrics_gantt.h"
 
-#define DEFAULT_MS_PER_TICK 500
-#define MIN_MS_PER_TICK      50
-#define MAX_MS_PER_TICK    5000
-#define DEFAULT_QUANTUM      1
+#define DEFAULT_MS_PER_TICK 1000
+#define MIN_MS_PER_TICK       50
+#define MAX_MS_PER_TICK     5000
+#define DEFAULT_QUANTUM        2
 
 typedef struct {
     volatile int    clock_ticks;
@@ -29,6 +29,7 @@ typedef struct {
     bool      thread_started;
 
     ProcessQueue* ready_queue;
+    ProcessQueue* pending_queue;
     ProcessQueue* all_processes;
     GanttTracker  gantt_tracker;
 
@@ -45,6 +46,7 @@ typedef struct {
 
 void scheduler_init(CpuScheduler* scheduler,
                     ProcessQueue* ready_queue,
+                    ProcessQueue* pending_queue,
                     ProcessQueue* all_processes,
                     void (*on_complete)(Process*, int));
 
@@ -66,10 +68,10 @@ void scheduler_set_policy(CpuScheduler* scheduler, SchedulerPolicy policy, int q
 
 SchedulerPolicy scheduler_get_policy(CpuScheduler* scheduler);
 
-int  scheduler_get_tick(const CpuScheduler* scheduler);
+int  scheduler_get_tick(CpuScheduler* scheduler);
 
 Process* scheduler_get_current(CpuScheduler* scheduler);
 
 void scheduler_print_status(CpuScheduler* scheduler);
 
-#endif
+#endif // CPU_SCHEDULER_H

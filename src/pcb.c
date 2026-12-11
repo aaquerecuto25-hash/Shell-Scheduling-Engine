@@ -1,9 +1,10 @@
 #include "pcb.h"
 
 static int g_next_pid = 1;
+static pthread_mutex_t g_pid_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 Process* pcb_create(const char* name, int burst_time, int priority, int arrival_time) {
-    if (!name || burst_time <= 0) {
+    if (!name || name[0] == '\0' || burst_time <= 0) {
         return NULL;
     }
 
@@ -17,7 +18,10 @@ Process* pcb_create(const char* name, int burst_time, int priority, int arrival_
         return NULL;
     }
 
+    pthread_mutex_lock(&g_pid_mutex);
     proc->pid = g_next_pid++;
+    pthread_mutex_unlock(&g_pid_mutex);
+
     strncpy(proc->name, name, MAX_NAME_LEN - 1);
     proc->name[MAX_NAME_LEN - 1] = '\0';
 
@@ -33,8 +37,6 @@ Process* pcb_create(const char* name, int burst_time, int priority, int arrival_
     proc->response_time = -1;
     proc->first_run_time = -1;
     proc->completion_time = -1;
-
-    proc->next = NULL;
 
     return proc;
 }
@@ -69,20 +71,20 @@ void pcb_print_details(const Process* process) {
     }
 
     printf("==================================================\n");
-    printf("CONTROL BLOCK DE PROCESO (PCB) - PID: %d\n", process->pid);
+    printf("          CONTROL BLOCK DE PROCESO (PCB) - PID: %d\n", process->pid);
     printf("==================================================\n");
     printf("Nombre del Proceso : %s\n", process->name);
     printf("Estado Actual      : %s\n", pcb_state_to_string(process->state));
     printf("Prioridad          : %d\n", process->priority);
     printf("Tiempo de Llegada  : %d ticks\n", process->arrival_time);
-    printf("Ráfaga Inicial     : %d ticks\n", process->burst_time);
-    printf("Ráfaga Restante    : %d ticks\n", process->remaining_time);
+    printf("Rafaga Inicial     : %d ticks\n", process->burst_time);
+    printf("Rafaga Restante    : %d ticks\n", process->remaining_time);
     printf("Tiempo de Espera   : %d ticks\n", process->waiting_time);
-    
+
     if (process->state == PROCESS_STATE_TERMINATED) {
         printf("Tiempo de Retorno  : %d ticks\n", process->turnaround_time);
     } else {
-        printf("Tiempo de Retorno  : N/A (En ejecución)\n");
+        printf("Tiempo de Retorno  : N/A (En ejecucion)\n");
     }
 
     if (process->response_time >= 0) {
