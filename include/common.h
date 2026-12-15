@@ -19,4 +19,4 @@
 #include <pthread.h>
 #include <unistd.h>
 
-#endif // COMMON_H
+#endif

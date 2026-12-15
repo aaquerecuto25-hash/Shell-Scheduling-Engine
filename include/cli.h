@@ -7,4 +7,4 @@
 
 void cli_run(CpuScheduler* scheduler, ProcessQueue* all_processes);
 
-#endif // CLI_H
+#endif

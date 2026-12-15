@@ -15,4 +15,3 @@ Process* rr_select(ProcessQueue* q, Process* current, int* ticks_on_cpu, int qua
 Process* srtf_select(ProcessQueue* q, Process* current);
 
 #endif
-

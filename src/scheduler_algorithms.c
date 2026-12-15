@@ -38,4 +38,3 @@ Process* srtf_select(ProcessQueue* q, Process* current) {
 
     return current;
 }
-

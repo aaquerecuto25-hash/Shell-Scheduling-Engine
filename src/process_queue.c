@@ -1,6 +1,5 @@
 #include "process_queue.h"
 
-/* Desconecta un nodo de la cola asumiendo que q->mutex ya esta adquirido. */
 static Process* queue_unlink_node(ProcessQueue* q, QueueNode* prev, QueueNode* target) {
     if (!q || !target) return NULL;
 
@@ -22,8 +21,6 @@ static Process* queue_unlink_node(ProcessQueue* q, QueueNode* prev, QueueNode* t
     return proc;
 }
 
-/* Busca el nodo con menor remaining_time (desempate: arrival_time, luego pid).
- * Asume que q->mutex ya esta adquirido. */
 static void queue_find_min_remaining_locked(ProcessQueue* q, QueueNode** out_prev, QueueNode** out_best) {
     *out_prev = NULL;
     *out_best = NULL;

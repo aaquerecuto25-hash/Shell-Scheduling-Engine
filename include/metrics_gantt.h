@@ -9,7 +9,7 @@ typedef struct GanttRecord {
     int start_tick;
     int end_tick;
     char name[MAX_NAME_LEN];
-    int pid; // -1 si IDLE
+    int pid;
     struct GanttRecord* next;
 } GanttRecord;
 
@@ -27,4 +27,4 @@ void gantt_record_tick(GanttTracker* tracker, int tick, const Process* running_p
 void gantt_print(GanttTracker* tracker, int current_tick);
 void stats_print(ProcessQueue* all_procs, GanttTracker* tracker, int total_clock_ticks);
 
-#endif // METRICS_GANTT_H
+#endif
